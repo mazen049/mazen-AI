@@ -1136,6 +1136,8 @@ $('docInput').addEventListener('change',async e=>{
 /* MA AI Image Studio — Puter + Cloudflare FLUX */
 let generatedImageUrl='';
 async function generateNexoraImage(){
+  const ownerId=currentStorageUserId;if(!ownerId){toast('Please sign in to continue.');return}
+  const requestId=++activeImageRequestId;
   const prompt=$('imagePrompt').value.trim();
   if(!prompt){toast('Describe the image first.');$('imagePrompt').focus();return}
   const button=$('generateImageBtn'),status=$('imageStatus'),resultCard=$('imageResultCard'),image=$('generatedImage'),download=$('downloadGeneratedImage');
@@ -1149,6 +1151,7 @@ async function generateNexoraImage(){
       if(!window.puter?.ai?.txt2img)throw Error('Puter AI did not load. Refresh the page and try again.');
       // Puter sign-in is initiated before any awaited work so its authentication popup is not blocked.
       if(!puter.auth.isSignedIn())await puter.auth.signIn();
+       if(ownerId!==currentStorageUserId||requestId!==activeImageRequestId)return;
       status.textContent='Generating with Puter AI…';
       const puterImage=await puter.ai.txt2img(prompt,{
         model:'gpt-image-2.6-flare',
@@ -1156,7 +1159,8 @@ async function generateNexoraImage(){
         width,
         height
       });
-      const imageSrc=puterImage?.src||String(puterImage||'');
+      if(ownerId!==currentStorageUserId||requestId!==activeImageRequestId)return;
+       const imageSrc=puterImage?.src||String(puterImage||'');
       if(!imageSrc)throw Error('Puter did not return an image. Please try again.');
       image.src=imageSrc;
       download.href=imageSrc;
@@ -1165,6 +1169,7 @@ async function generateNexoraImage(){
     }else{
       if(!sb){throw Error('Account service is not ready. Refresh and try again.')}
       const {data,error}=await sb.auth.getSession();if(error)throw error;
+      if(ownerId!==currentStorageUserId||requestId!==activeImageRequestId)return;
       const token=data?.session?.access_token;if(!token)throw Error('Please sign in to MA AI again.');
       status.textContent='Creating your image with FLUX.1 Schnell…';
       const response=await fetch(BACKEND_URL+'/generate-image',{
@@ -1172,6 +1177,7 @@ async function generateNexoraImage(){
         headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
         body:JSON.stringify({prompt,width,height,model:'flux'})
       });
+      if(ownerId!==currentStorageUserId||requestId!==activeImageRequestId)return;
       if(response.status===401){await sb.auth.signOut();setAuthUI(null);throw Error('Your MA AI sign-in session expired. Please sign in again.')}
       if(!response.ok){
         let payload={};try{payload=await response.json()}catch(e){}
@@ -1180,6 +1186,7 @@ async function generateNexoraImage(){
       const actualModel=response.headers.get('X-Nexora-Image-Model')||'FLUX.1 Schnell';
       const remaining=response.headers.get('X-Nexora-Lucid-Remaining');
       const blob=await response.blob();
+      if(ownerId!==currentStorageUserId||requestId!==activeImageRequestId)return;
       if(!blob.type.startsWith('image/'))throw Error('FLUX returned an unsupported response. Please try again.');
       generatedImageUrl=URL.createObjectURL(blob);
       image.src=generatedImageUrl;download.href=generatedImageUrl;
@@ -1190,10 +1197,11 @@ async function generateNexoraImage(){
     resultCard.classList.remove('hidden');
     resultCard.scrollIntoView({behavior:'smooth',block:'start'});
   }catch(error){
+    if(ownerId!==currentStorageUserId||requestId!==activeImageRequestId)return;
     status.textContent=error.message||'Could not generate the image.';
     toast(status.textContent);
   }finally{
-    button.disabled=false;button.textContent='✦ Generate image';
+    if(requestId===activeImageRequestId){button.disabled=false;button.textContent='✦ Generate image'}
   }
 }
 $('generateImageBtn').addEventListener('click',generateNexoraImage);
