@@ -517,7 +517,7 @@ function nexoraInitLocalPricing(){
 const SUPABASE_URL='https://rqrmfzctfgufqztdqhpa.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY='sb_publishable_QyBO3_LIIBbgt0DBtvzq7w_zFFKorV3';
 const K={chats:'mazen_v5_chats',active:'mazen_v5_active',sburl:'mazen_v4_sburl',sbkey:'mazen_v4_sbkey'};
-let chats=[],active='',sb=null,sbAuthSubscription=null,authenticatedUser=null,currentStorageUserId=null,recognition=null,pendingImages=[],pendingDocs=[],isSending=false;
+let chats=[],active='',sb=null,sbAuthSubscription=null,authenticatedUser=null,currentStorageUserId=null,recognition=null,pendingImages=[],pendingDocs=[],isSending=false,activeSendRequestId=0;
 function userStorageKey(userId,kind){return 'ma_ai_'+kind+'_v2:'+userId}
 function sanitizeStoredChats(value){
   if(!Array.isArray(value))return [];
@@ -617,14 +617,14 @@ function setMessageFeedback(index,value){const c=current();if(!c?.messages[index
 function editMessage(index){const c=current(),m=c?.messages[index];if(!m||m.role!=='user')return;$('prompt').value=m.content||'';c.messages=c.messages.slice(0,index);c.updated=Date.now();save();renderChat();$('prompt').focus();toast('Edit your message, then send it again.')}
 function branchFromMessage(index){const source=current();if(!source)return;const branch={id:Date.now().toString()+Math.random().toString(16).slice(2),title:'Branch · '+(source.title||'Conversation').slice(0,25),messages:source.messages.slice(0,index+1).map(m=>({...m,attachments:(m.attachments||[]).map(a=>({...a}))})),updated:Date.now()};chats.unshift(branch);active=branch.id;save();renderChat();go('chat');toast('New chat branched from this message.')}
 async function retryAssistant(index){
-  const c=current();if(!c||isSending)return;let userIndex=index-1;while(userIndex>=0&&c.messages[userIndex].role!=='user')userIndex--;
+  const ownerId=currentStorageUserId,c=current();if(!ownerId||!c||isSending)return;let userIndex=index-1;while(userIndex>=0&&c.messages[userIndex].role!=='user')userIndex--;
   if(userIndex<0){toast('There is no user message to retry.');return}
   const user=c.messages[userIndex];if((user.attachments||[]).length){toast('Retry for messages with attachments is not available yet.');return}
   const history=c.messages.slice(0,userIndex).filter(m=>m.role==='user'||m.role==='assistant').map(m=>({role:m.role==='assistant'?'assistant':'user',content:m.content||''}));
-  c.messages=c.messages.slice(0,userIndex+1);save();renderChat();isSending=true;const wait=document.createElement('div');wait.className='msg ai typing';wait.textContent='Thinking';$('messages').append(wait);$('messages').scrollTop=$('messages').scrollHeight;$('send').disabled=true;
-  try{const reply=await ask(user.content||'',[],history);wait.classList.remove('typing');animateText(wait,reply);c.messages.push({role:'assistant',content:reply});c.updated=Date.now();save()}
-  catch(e){wait.classList.remove('typing');wait.textContent='Could not reach MA AI: '+e.message;toast(e.message)}
-  finally{$('send').disabled=false;isSending=false;renderChat()}
+  const requestId=++activeSendRequestId;c.messages=c.messages.slice(0,userIndex+1);save();renderChat();isSending=true;const wait=document.createElement('div');wait.className='msg ai typing';wait.textContent='Thinking';$('messages').append(wait);$('messages').scrollTop=$('messages').scrollHeight;$('send').disabled=true;
+  try{const reply=await ask(user.content||'',[],history);if(ownerId!==currentStorageUserId||requestId!==activeSendRequestId)return;wait.classList.remove('typing');animateText(wait,reply);c.messages.push({role:'assistant',content:reply});c.updated=Date.now();save()}
+  catch(e){if(ownerId!==currentStorageUserId||requestId!==activeSendRequestId)return;wait.classList.remove('typing');wait.textContent='Could not reach MA AI: '+e.message;toast(e.message)}
+  finally{if(requestId===activeSendRequestId){$('send').disabled=false;isSending=false;renderChat()}}
 }
 function animateText(el,text){el.textContent='';let i=0;const step=()=>{i=Math.min(i+4,text.length);el.textContent=text.slice(0,i);$('messages').scrollTop=$('messages').scrollHeight;if(i<text.length)requestAnimationFrame(step)};step()}
 async function ask(text,images=[],history=[]){
@@ -642,10 +642,12 @@ async function ask(text,images=[],history=[]){
   if(!data.reply)throw Error('Empty AI response');return data.reply;
 }
 async function send(text){
+  const ownerId=currentStorageUserId;if(!ownerId){toast('Please sign in to continue.');return}
   text=(text||'').trim();if(!text&&!pendingImages.length&&!pendingDocs.length)return;if(isSending)return;isSending=true;
   let c=current();if(!c){c={id:Date.now().toString(),title:'New conversation',messages:[],updated:Date.now()};chats.unshift(c);active=c.id}
   let fullText=(thinkMode?'Please think carefully through the problem before answering. Give a clear, accurate, well-structured final answer; do not reveal private chain-of-thought.\n\n':'')+text;for(const d of pendingDocs)fullText+='\n\n[Extracted document: '+d.name+']\n'+d.text;
   if(fullText.length>120000){toast('This request is too long. Send fewer or shorter documents, then try again.');isSending=false;return}
+  const requestId=++activeSendRequestId;
   const imgs=pendingImages.slice(),docs=pendingDocs.slice(),fileNames=[...imgs.map(x=>x.name),...docs.map(x=>x.name)];
   const attachments=[...imgs.map(x=>({kind:'image',name:x.name,preview:x.preview})),...docs.map(x=>({kind:'document',name:x.name,ext:x.ext,icon:fileIcon(x.ext)}))];
   const shown=(text||'Please analyse the attached file(s).')+(fileNames.length?'\n📎 '+fileNames.join(', '):'');
@@ -656,10 +658,11 @@ async function send(text){
   $('send').disabled=true;
   try{
     const reply=await ask(fullText,imgs.map(x=>x.data),historyBefore);
+    if(ownerId!==currentStorageUserId||requestId!==activeSendRequestId)return;
     wait.classList.remove('typing');animateText(wait,reply);c.messages.push({role:'assistant',content:reply});c.updated=Date.now();save();
     if($('speakReplies').checked&&$('voice').classList.contains('active'))speak(reply);
-  }catch(e){wait.classList.remove('typing');wait.textContent='Could not reach MA AI: '+e.message;toast(e.message)}
-  finally{$('send').disabled=false;isSending=false}
+  }catch(e){if(ownerId!==currentStorageUserId||requestId!==activeSendRequestId)return;wait.classList.remove('typing');wait.textContent='Could not reach MA AI: '+e.message;toast(e.message)}
+  finally{if(requestId===activeSendRequestId){$('send').disabled=false;isSending=false}}
 }
 function readData(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(r.error||Error('Could not read file'));r.readAsDataURL(file)})}
 async function extractDoc(file){
@@ -755,6 +758,12 @@ function setAuthUI(session){
   const user=session?.user||null;
   const nextStorageUserId=user?.id||null;
   if(currentStorageUserId!==nextStorageUserId){
+    activeSendRequestId++;isSending=false;$('send').disabled=false;$('sendVoice').disabled=false;
+    pendingImages=[];pendingDocs=[];renderPending();recognition?.stop();recognition=null;
+    $('voiceReply').textContent='';$('voiceReply').classList.add('hidden');
+    if(generatedImageUrl){URL.revokeObjectURL(generatedImageUrl);generatedImageUrl=''}
+    $('imageResultCard').classList.add('hidden');$('downloadGeneratedImage').classList.add('hidden');
+    isAdmin=false;$('adminNav').classList.add('hidden');
     currentStorageUserId=nextStorageUserId;chats=[];active='';
     if(nextStorageUserId)loadUserChatHistory(nextStorageUserId);
     else{renderChat();renderHistory()}
@@ -960,12 +969,13 @@ async function adminRequest(path,body={}){
 let isAdmin=false;
 async function checkAdminAccess(){
   isAdmin=false;$('adminNav').classList.add('hidden');
-  if(!authenticatedUser||!sb)return;
+  const checkedUserId=authenticatedUser?.id;if(!checkedUserId||!sb)return;
   try{
     await adminRequest('/admin/users',{});
+    if(authenticatedUser?.id!==checkedUserId)return;
     isAdmin=true;$('adminNav').classList.remove('hidden');
     if($('admin').classList.contains('active')){loadAdminUsers();loadAdminReports();}
-  }catch(e){$('adminNav').classList.add('hidden');}
+  }catch(e){if(authenticatedUser?.id===checkedUserId){isAdmin=false;$('adminNav').classList.add('hidden')}}
 }
 function adminUserList(payload){
   if(Array.isArray(payload))return payload;
@@ -1221,11 +1231,12 @@ $('startVoice').addEventListener('click',()=>{
 });
 $('stopVoice').addEventListener('click',()=>{recognition?.stop();setVoiceMode('', 'Listening stopped.')});
 $('sendVoice').addEventListener('click',async()=>{
+  const ownerId=currentStorageUserId;if(!ownerId){toast('Please sign in to continue.');return}
   const t=$('voiceText').value.trim();if(!t){toast('Speak or type a message first');return}
   recognition?.stop();const box=$('voiceReply');box.classList.remove('hidden');box.textContent='Thinking…';$('sendVoice').disabled=true;setVoiceMode('', 'MA AI is preparing a reply…');
-  try{const r=await ask('Reply naturally in the same language as the user. Supported voice languages are Arabic, English and French.\n\n'+t,[],[]);box.textContent=r;if($('speakReplies').checked)speak(r);else setVoiceMode('', 'Reply ready. You can speak again.')}
-  catch(e){box.textContent='Could not reach MA AI: '+e.message;setVoiceMode('', 'Could not complete the reply. Try again.')}
-  finally{$('sendVoice').disabled=false}
+  try{const r=await ask('Reply naturally in the same language as the user. Supported voice languages are Arabic, English and French.\n\n'+t,[],[]);if(ownerId!==currentStorageUserId)return;box.textContent=r;if($('speakReplies').checked)speak(r);else setVoiceMode('', 'Reply ready. You can speak again.')}
+  catch(e){if(ownerId!==currentStorageUserId)return;box.textContent='Could not reach MA AI: '+e.message;setVoiceMode('', 'Could not complete the reply. Try again.')}
+  finally{if(ownerId===currentStorageUserId)$('sendVoice').disabled=false}
 });
 
 /* Supabase email/password authentication */
