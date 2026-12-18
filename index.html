@@ -516,7 +516,6 @@ function nexoraInitLocalPricing(){
 
 const SUPABASE_URL='https://rqrmfzctfgufqztdqhpa.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY='sb_publishable_QyBO3_LIIBbgt0DBtvzq7w_zFFKorV3';
-const K={chats:'mazen_v5_chats',active:'mazen_v5_active',sburl:'mazen_v4_sburl',sbkey:'mazen_v4_sbkey'};
 let chats=[],active='',sb=null,sbAuthSubscription=null,authenticatedUser=null,currentStorageUserId=null,recognition=null,pendingImages=[],pendingDocs=[],isSending=false,activeSendRequestId=0,activeImageRequestId=0;
 function userStorageKey(userId,kind){return 'ma_ai_'+kind+'_v2:'+userId}
 function sanitizeStoredChats(value){
@@ -762,6 +761,7 @@ function setAuthUI(session){
     activeSendRequestId++;activeImageRequestId++;isSending=false;$('send').disabled=false;$('sendVoice').disabled=false;
     pendingImages=[];pendingDocs=[];renderPending();recognition?.stop();recognition=null;
     $('generateImageBtn').disabled=false;$('generateImageBtn').textContent='✦ Generate image';$('imageStatus').textContent='';
+    $('reportSubmit').disabled=false;$('reportSubmit').textContent='Submit report';activeReportMessageIndex=null;closeReportDialog();
     $('voiceReply').textContent='';$('voiceReply').classList.add('hidden');
     if(generatedImageUrl){URL.revokeObjectURL(generatedImageUrl);generatedImageUrl=''}
     $('imageResultCard').classList.add('hidden');$('downloadGeneratedImage').classList.add('hidden');
@@ -936,6 +936,7 @@ function openReportDialog(messageIndex){
   setTimeout(()=>$('reportReasons').querySelector('input[name="reportReason"]')?.focus(),80);
 }
 async function submitMessageReport(){
+  const ownerId=currentStorageUserId;if(!ownerId)return;
   const messageIndex=activeReportMessageIndex;
   const c=current();if(!c||messageIndex===null)return;
   const selected=c.messages[messageIndex];if(!selected||selected.role!=='assistant')return;
@@ -948,6 +949,7 @@ async function submitMessageReport(){
   const submit=$('reportSubmit');submit.disabled=true;submit.textContent='Submitting…';
   try{
     const {data,error}=await sb.auth.getSession();if(error)throw error;
+    if(ownerId!==currentStorageUserId)return;
     const token=data?.session?.access_token;if(!token)throw Error('Please sign in again.');
     const response=await fetch(BACKEND_URL+'/report',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify({
       reported_content:String(selected.content||'').slice(0,4000),
@@ -955,10 +957,11 @@ async function submitMessageReport(){
       reason
     })});
     let payload={};try{payload=await response.json()}catch(e){}
+    if(ownerId!==currentStorageUserId)return;
     if(!response.ok)throw Error(payload.error||'Could not submit report.');
     closeReportDialog();toast('Report submitted. Thank you for helping keep MA AI safe.');
-  }catch(e){toast(e.message||'Could not submit report.')}
-  finally{submit.disabled=false;submit.textContent='Submit report'}
+  }catch(e){if(ownerId===currentStorageUserId)toast(e.message||'Could not submit report.')}
+  finally{if(ownerId===currentStorageUserId){submit.disabled=false;submit.textContent='Submit report'}}
 }
 async function adminRequest(path,body={}){
   const {data,error}=await sb.auth.getSession();if(error)throw error;
@@ -1049,15 +1052,17 @@ async function loadAdminReports(){
   }catch(e){if(authenticatedUser?.id!==ownerId||!isAdmin)return;box.innerHTML='';const error=document.createElement('div');error.className='status';error.textContent=e.message||'Could not load reports.';box.append(error)}
 }
 async function updateReportStatus(reportId,status){
-  if(!isAdmin)return;
+  const ownerId=authenticatedUser?.id;if(!isAdmin||!ownerId)return;
   const notes=prompt('Optional admin note (do not include unnecessary personal information):')||'';
+  if(authenticatedUser?.id!==ownerId||!isAdmin)return;
   try{
     await adminRequest('/admin/report-status',{report_id:reportId,status,admin_notes:notes});
+    if(authenticatedUser?.id!==ownerId||!isAdmin)return;
     toast('Report updated.');await loadAdminReports();
-  }catch(e){toast(e.message||'Could not update report.')}
+  }catch(e){if(authenticatedUser?.id===ownerId&&isAdmin)toast(e.message||'Could not update report.')}
 }
 async function runAdminAction(action,userId){
-  if(!userId||!isAdmin)return;
+  const ownerId=authenticatedUser?.id;if(!userId||!isAdmin||!ownerId)return;
   try{
     if(action==='ban'){
       const reason=prompt('Reason for the ban (visible in the admin record):');if(!reason||reason.trim().length<4)return;
@@ -1073,8 +1078,9 @@ async function runAdminAction(action,userId){
       if(!confirm('Change this account to Free?'))return;
       await adminRequest('/admin/free',{target_user_id:userId});
     }
+    if(authenticatedUser?.id!==ownerId||!isAdmin)return;
     toast('Admin action completed.');await loadAdminUsers();
-  }catch(e){toast(e.message||'Admin action failed.')}
+  }catch(e){if(authenticatedUser?.id===ownerId&&isAdmin)toast(e.message||'Admin action failed.')}
 }
 $('reportClose').addEventListener('click',closeReportDialog);
 $('reportCancel').addEventListener('click',closeReportDialog);
