@@ -517,12 +517,39 @@ function nexoraInitLocalPricing(){
 const SUPABASE_URL='https://rqrmfzctfgufqztdqhpa.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY='sb_publishable_QyBO3_LIIBbgt0DBtvzq7w_zFFKorV3';
 const K={chats:'mazen_v5_chats',active:'mazen_v5_active',sburl:'mazen_v4_sburl',sbkey:'mazen_v4_sbkey'};
-let chats=[],active='',sb=null,sbAuthSubscription=null,authenticatedUser=null,recognition=null,pendingImages=[],pendingDocs=[],isSending=false;
-try{chats=JSON.parse(localStorage.getItem(K.chats)||'[]');if(!Array.isArray(chats))chats=[]}catch(e){chats=[]}
-active=localStorage.getItem(K.active)||'';
+let chats=[],active='',sb=null,sbAuthSubscription=null,authenticatedUser=null,currentStorageUserId=null,recognition=null,pendingImages=[],pendingDocs=[],isSending=false;
+function userStorageKey(userId,kind){return 'ma_ai_'+kind+'_v2:'+userId}
+function sanitizeStoredChats(value){
+  if(!Array.isArray(value))return [];
+  return value.filter(c=>c&&typeof c==='object'&&typeof c.id==='string'&&Array.isArray(c.messages)).slice(0,100).map(c=>({
+    id:c.id.slice(0,100),title:String(c.title||'Conversation').slice(0,100),
+    updated:Number.isFinite(Number(c.updated))?Number(c.updated):Date.now(),
+    messages:c.messages.filter(m=>m&&typeof m==='object'&&(m.role==='user'||m.role==='assistant')).slice(-200).map(m=>({
+      role:m.role,content:String(m.content||'').slice(0,20000),
+      ...(m.feedback==='up'||m.feedback==='down'?{feedback:m.feedback}:{}),
+      attachments:Array.isArray(m.attachments)?m.attachments.slice(0,4).map(a=>({
+        kind:a?.kind==='image'?'image':'document',name:String(a?.name||'Attachment').slice(0,180),
+        ext:String(a?.ext||'').slice(0,12),icon:String(a?.icon||'').slice(0,8),
+        preview:typeof a?.preview==='string'&&a.preview.startsWith('data:image/')&&a.preview.length<=10*1024*1024?a.preview:''
+      })):[]
+    }))
+  }));
+}
+function loadUserChatHistory(userId){
+  let stored=[],savedActive='';
+  try{
+    const raw=localStorage.getItem(userStorageKey(userId,'chats'));
+    if(raw)stored=sanitizeStoredChats(JSON.parse(raw));
+    savedActive=localStorage.getItem(userStorageKey(userId,'active'))||'';
+  }catch(e){toast('Could not read saved conversations from this browser. A new history will be started.')}
+  chats=stored;
+  active=chats.some(c=>c.id===savedActive)?savedActive:(chats[0]?.id||'');
+  if(!chats.length){const first={id:Date.now().toString()+Math.random().toString(16).slice(2),title:'New conversation',messages:[],updated:Date.now()};chats.push(first);active=first.id}
+  save();renderChat();renderHistory();
+}
 
 function toast(t){$('toast').textContent=t;$('toast').classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('toast').classList.remove('show'),2800)}
-function save(){try{localStorage.setItem(K.chats,JSON.stringify(chats));localStorage.setItem(K.active,active)}catch(e){toast('Storage is full. Some history may not be saved.')}}
+function save(){if(!currentStorageUserId)return;try{localStorage.setItem(userStorageKey(currentStorageUserId,'chats'),JSON.stringify(chats));localStorage.setItem(userStorageKey(currentStorageUserId,'active'),active)}catch(e){toast('Storage is full. Some history may not be saved.')}}
 function current(){return chats.find(c=>c.id===active)}
 function go(v){
   if(!$(v))return;
@@ -606,7 +633,8 @@ async function ask(text,images=[],history=[]){
   if(sessionError)throw sessionError;
   const accessToken=sessionData?.session?.access_token;
   if(!accessToken){setAuthUI(null);throw Error('Please sign in to continue.')}
-  const messages=[{role:'system',content:'You are MA AI, a helpful multilingual assistant. Reply in the language used by the user. Treat free users with respect: never shame, pressure, guilt, or repeatedly ask anyone to pay or upgrade. Give useful, complete help within the capabilities available. Do not invent subscription plans, prices, quotas, or payment features. If asked about payment, explain only features that are actually available. If asked who developed you, say: I was developed by Mazen Rihani (مازن الريحاني). Do not claim abilities that are not connected.'},...history.slice(-18),{role:'user',content:text}];
+  const safeHistory=(Array.isArray(history)?history:[]).slice(-18).filter(m=>m&&typeof m==='object'&&(m.role==='user'||m.role==='assistant')).map(m=>({role:m.role,content:String(m.content||'').slice(0,8000)}));
+  const messages=[{role:'system',content:'You are MA AI, a helpful multilingual assistant. Reply in the language used by the user. Treat free users with respect: never shame, pressure, guilt, or repeatedly ask anyone to pay or upgrade. Give useful, complete help within the capabilities available. Do not invent subscription plans, prices, quotas, or payment features. If asked about payment, explain only features that are actually available. If asked who developed you, say: I was developed by Mazen Rihani (مازن الريحاني). Do not claim abilities that are not connected.'},...safeHistory,{role:'user',content:String(text||'').slice(0,120000)}];
   const r=await fetch(BACKEND_URL+'/chat',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+accessToken},body:JSON.stringify({messages,images})});
   let data={};try{data=await r.json()}catch(e){}
   if(r.status===401){await sb.auth.signOut();setAuthUI(null);throw Error('Your sign-in session expired. Please sign in again.')}
@@ -617,6 +645,7 @@ async function send(text){
   text=(text||'').trim();if(!text&&!pendingImages.length&&!pendingDocs.length)return;if(isSending)return;isSending=true;
   let c=current();if(!c){c={id:Date.now().toString(),title:'New conversation',messages:[],updated:Date.now()};chats.unshift(c);active=c.id}
   let fullText=(thinkMode?'Please think carefully through the problem before answering. Give a clear, accurate, well-structured final answer; do not reveal private chain-of-thought.\n\n':'')+text;for(const d of pendingDocs)fullText+='\n\n[Extracted document: '+d.name+']\n'+d.text;
+  if(fullText.length>120000){toast('This request is too long. Send fewer or shorter documents, then try again.');isSending=false;return}
   const imgs=pendingImages.slice(),docs=pendingDocs.slice(),fileNames=[...imgs.map(x=>x.name),...docs.map(x=>x.name)];
   const attachments=[...imgs.map(x=>({kind:'image',name:x.name,preview:x.preview})),...docs.map(x=>({kind:'document',name:x.name,ext:x.ext,icon:fileIcon(x.ext)}))];
   const shown=(text||'Please analyse the attached file(s).')+(fileNames.length?'\n📎 '+fileNames.join(', '):'');
@@ -671,10 +700,14 @@ async function makeImagePreview(file){
   }catch(e){return {data,preview:data}}
 }
 async function addImages(files){
+  const maxCount=4,maxBytes=12*1024*1024;
+  let totalBytes=pendingImages.reduce((sum,file)=>sum+(Number(file.size)||0),0);
   for(const f of files){
     if(!f.type.startsWith('image/'))continue;
     if(f.size>8*1024*1024){toast(f.name+' is over 8 MB');continue}
-    try{const image=await makeImagePreview(f);pendingImages.push({name:f.name,type:f.type,size:f.size,...image})}
+    if(pendingImages.length>=maxCount){toast('You can attach up to 4 images per message.');break}
+    if(totalBytes+f.size>maxBytes){toast('The combined image size cannot exceed 12 MB per message.');continue}
+    try{const image=await makeImagePreview(f);pendingImages.push({name:f.name,type:f.type,size:f.size,...image});totalBytes+=f.size}
     catch(e){toast(e.message)}
   }
   renderPending();
@@ -720,6 +753,12 @@ async function loadUserPlan(user){
 }
 function setAuthUI(session){
   const user=session?.user||null;
+  const nextStorageUserId=user?.id||null;
+  if(currentStorageUserId!==nextStorageUserId){
+    currentStorageUserId=nextStorageUserId;chats=[];active='';
+    if(nextStorageUserId)loadUserChatHistory(nextStorageUserId);
+    else{renderChat();renderHistory()}
+  }
   authenticatedUser=user;
   $('authGate').classList.toggle('hidden',!!user);
   document.querySelector('.shell').classList.toggle('hidden',!user);
@@ -749,7 +788,8 @@ function setupSupabase(){
   sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{
     auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}
   });
-  sb.auth.onAuthStateChange((_event,session)=>setAuthUI(session));
+  const authListener=sb.auth.onAuthStateChange((_event,session)=>setAuthUI(session));
+  sbAuthSubscription=authListener?.data?.subscription||null;
   sb.auth.getSession().then(({data,error})=>{
     if(error)throw error;
     setAuthUI(data.session);
@@ -1204,11 +1244,6 @@ $('signOut').addEventListener('click',async()=>{
 /* Start-up: require a valid Supabase account session. */
 nexoraInitLocalPricing();
 setupSupabase();
-if(!current()){
-  if(chats.length){active=chats[0].id}
-  else{const first={id:Date.now().toString()+Math.random().toString(16).slice(2),title:'New conversation',messages:[],updated:Date.now()};chats.unshift(first);active=first.id}
-  save();
-}
 renderChat();
 go('home');
 const splash=document.createElement('div');splash.id='mazenSplash';splash.innerHTML='<div><div class="splashMark">MA</div><div class="splashName">MA AI</div><div class="splashSub">INTELLIGENCE STUDIO</div></div>';document.body.append(splash);
