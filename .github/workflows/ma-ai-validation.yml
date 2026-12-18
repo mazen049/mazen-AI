@@ -1,0 +1,26 @@
+name: MA AI validation
+
+on:
+  push:
+    branches:
+      - main
+      - ma-ai-hardening-2026-12-18
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate inline scripts and privacy guards
+        run: node scripts/validate-ma-ai.mjs
